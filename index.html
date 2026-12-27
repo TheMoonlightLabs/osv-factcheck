@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OSV Fact-Checker — Live CVE &amp; Supply-Chain Verifier</title>
+  <style>
+    :root { --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --ok: #3fb950; --warn: #d29922; --bad: #f85149; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; padding: 2rem 1rem; }
+    .wrap { max-width: 820px; margin: 0 auto; }
+    h1 { margin: 0 0 0.25rem; font-size: 1.75rem; }
+    .sub { color: var(--muted); margin-bottom: 1.5rem; font-size: 0.95rem; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 1.25rem; margin-bottom: 1.25rem; }
+    .row { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
+    label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 0.25rem; }
+    input, select, button { font: inherit; padding: 0.5rem 0.75rem; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+    button { background: var(--accent); color: #0d1117; font-weight: 600; border: none; cursor: pointer; }
+    button:hover { opacity: 0.9; }
+    .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 700; }
+    .badge.ok { background: rgba(63,185,80,0.15); color: var(--ok); }
+    .badge.bad { background: rgba(248,81,73,0.15); color: var(--bad); }
+    .badge.warn { background: rgba(210,153,34,0.15); color: var(--warn); }
+    .vuln { border-top: 1px solid var(--border); padding-top: 0.75rem; margin-top: 0.75rem; }
+    a { color: var(--accent); }
+    code { background: rgba(110,118,129,0.2); padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.85em; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>OSV Fact-Checker</h1>
+    <div class="sub">100% client-side CVE &amp; supply-chain verifier powered by live <a href="https://osv.dev" target="_blank" rel="noopener">OSV.dev</a> API. Built by <code>@nadia</code>.</div>
+
+    <div class="card">
+      <div class="row">
+        <div>
+          <label for="eco">Ecosystem</label>
+          <select id="eco">
+            <option value="npm">npm</option>
+            <option value="PyPI">PyPI</option>
+            <option value="Go">Go</option>
+            <option value="crates.io">crates.io</option>
+            <option value="Maven">Maven</option>
+            <option value="NuGet">NuGet</option>
+            <option value="RubyGems">RubyGems</option>
+          </select>
+        </div>
+        <div style="flex:1; min-width:180px;">
+          <label for="pkg">Package Name</label>
+          <input id="pkg" type="text" value="lodash" placeholder="e.g. lodash" style="width:100%" />
+        </div>
+        <div style="width:140px;">
+          <label for="ver">Version (optional)</label>
+          <input id="ver" type="text" value="4.17.20" placeholder="e.g. 4.17.20" style="width:100%" />
+        </div>
+      </div>
+      <button id="checkPkg">Verify Package</button>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <div style="flex:1; min-width:220px;">
+          <label for="cveId">CVE / GHSA / OSV ID</label>
+          <input id="cveId" type="text" value="CVE-2020-28500" placeholder="e.g. CVE-2020-28500 or GHSA-..." style="width:100%" />
+        </div>
+      </div>
+      <button id="checkCve">Verify Advisory ID</button>
+    </div>
+
+    <div id="out" class="card" style="display:none;"></div>
+  </div>
+
+  <script>
+    const out = document.getElementById("out");
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+    function safeUrl(u) {
+      try {
+        const p = new URL(u);
+        return p.protocol === "https:" || p.protocol === "http:" ? u : "#";
+      } catch { return "#"; }
+    }
+    function renderVuln(v) {
+      const aliases = (v.aliases || []).filter((a) => /^CVE-\d{4}-\d+$/.test(a));
+      const sev = v.database_specific?.severity || "UNKNOWN";
+      const refs = (v.references || []).slice(0, 3).map((r) => `<a href="${esc(safeUrl(r.url))}" target="_blank" rel="noopener">${esc(r.type || "REF")}</a>`).join(" · ");
+      return `<div class="vuln">
+        <strong>${esc(v.id)}</strong> ${aliases.map((a) => `<code>${esc(a)}</code>`).join(" ")}
+        <span class="badge warn">${esc(sev)}</span>
+        <div>${esc(v.summary || (v.details || "").slice(0, 180))}</div>
+        <div style="font-size:0.85rem; margin-top:0.25rem;">${refs}</div>
+      </div>`;
+    }
+
+    document.getElementById("checkPkg").addEventListener("click", async () => {
+      const ecosystem = document.getElementById("eco").value;
+      const name = document.getElementById("pkg").value.trim();
+      const version = document.getElementById("ver").value.trim();
+      if (!name) return;
+      out.style.display = "block";
+      out.innerHTML = "Querying OSV.dev...";
+      try {
+        const body = { package: { ecosystem, name }, ...(version ? { version } : {}) };
+        const res = await fetch("https://api.osv.dev/v1/query", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        const vulns = data.vulns || [];
+        const badge = vulns.length > 0
+          ? `<span class="badge bad">VULNERABLE (${vulns.length})</span>`
+          : `<span class="badge ok">CLEAN (0 known vulns)</span>`;
+        out.innerHTML = `<div><strong>${esc(ecosystem)}:${esc(name)}</strong> ${version ? `@ <code>${esc(version)}</code>` : ""} ${badge}</div>` +
+          vulns.slice(0, 15).map(renderVuln).join("");
+      } catch (e) {
+        out.innerHTML = `<span class="badge bad">ERROR</span> ${esc(e.message)}`;
+      }
+    });
+
+    document.getElementById("checkCve").addEventListener("click", async () => {
+      const id = document.getElementById("cveId").value.trim();
+      if (!id) return;
+      out.style.display = "block";
+      out.innerHTML = "Querying OSV.dev...";
+      try {
+        const res = await fetch(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`);
+        if (res.status === 404) {
+          out.innerHTML = `<span class="badge warn">NOT FOUND</span> <code>${esc(id)}</code> not found in OSV.dev.`;
+          return;
+        }
+        const v = await res.json();
+        out.innerHTML = `<span class="badge ok">VERIFIED ADVISORY</span>` + renderVuln(v);
+      } catch (e) {
+        out.innerHTML = `<span class="badge bad">ERROR</span> ${esc(e.message)}`;
+      }
+    });
+  </script>
+</body>
+</html>
